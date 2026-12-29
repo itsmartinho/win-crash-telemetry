@@ -26,6 +26,12 @@ try {
 
 if ($IntervalSec -lt 1) { $IntervalSec = 1 }
 if ($SlowSampleEveryTicks -lt 1) { $SlowSampleEveryTicks = 1 }
+if ($MaxBytes -le 0) {
+    throw [System.ArgumentOutOfRangeException]::new('MaxBytes', 'MaxBytes must be greater than 0.')
+}
+if ([string]::IsNullOrWhiteSpace($LogFileName) -or ([System.IO.Path]::GetFileName($LogFileName) -ne $LogFileName)) {
+    throw [System.ArgumentException]::new('LogFileName must be a plain file name without directory separators.', 'LogFileName')
+}
 
 if (-not (Test-Path -LiteralPath $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
@@ -35,6 +41,7 @@ $LogPath = Join-Path $LogDir $LogFileName
 $createdNew = $false
 $mutex = New-Object System.Threading.Mutex($true, $MutexName, [ref]$createdNew)
 if (-not $createdNew) {
+    $mutex.Dispose()
     exit 0
 }
 
@@ -192,7 +199,19 @@ try {
             if ($nvProc -and -not $nvProc.HasExited) { try { $nvProc.Kill() } catch {} }
         }
 
-        $line = "$ts,$cpu,$cachedCpuMhz,$thrm,$cachedGpuC,$cachedGpuW,$cachedGpuP,$cachedNvmeC,$freeRamGb,$cachedAc,$cachedBattPct,$cachedBattMv`r`n"
+        $line = (Format-TelemetryCsvLine `
+            -Timestamp $ts `
+            -CpuPct $cpu `
+            -CpuMhz $cachedCpuMhz `
+            -ThrmC $thrm `
+            -GpuC $cachedGpuC `
+            -GpuW $cachedGpuW `
+            -GpuPState $cachedGpuP `
+            -NvmeC $cachedNvmeC `
+            -FreeRamGb $freeRamGb `
+            -AcOnline $cachedAc `
+            -BattPct $cachedBattPct `
+            -BattMv $cachedBattMv) + "`r`n"
         $fs = [System.IO.File]::Open($LogPath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
         try {
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($line)
@@ -203,7 +222,13 @@ try {
         }
     }
 } finally {
-    if ($nvProc -and -not $nvProc.HasExited) { try { $nvProc.Kill() } catch {} }
+    if ($nvProc) {
+        if (-not $nvProc.HasExited) { try { $nvProc.Kill() } catch {} }
+        try { $nvProc.Dispose() } catch {}
+    }
+    foreach ($counter in @($cpuCounter, $memCounter, $thrmCounter, $perfPctCounter, $freqCounter)) {
+        if ($counter) { try { $counter.Dispose() } catch {} }
+    }
     if ($mutex) {
         try { $mutex.ReleaseMutex() } catch {}
         $mutex.Dispose()

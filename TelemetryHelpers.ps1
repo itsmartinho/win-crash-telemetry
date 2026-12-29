@@ -12,21 +12,65 @@ function Parse-NvidiaSmiLine {
     [CmdletBinding()]
     param([AllowNull()][AllowEmptyString()][string]$Line)
     if ([string]::IsNullOrWhiteSpace($Line)) { return $null }
-    if ($Line -match '^\s*([\d.]+),\s*([\d.]+),\s*(P\d+)\s*$') {
-        return [PSCustomObject]@{
-            TempC  = $Matches[1]
-            PowerW = $Matches[2]
-            PState = $Matches[3]
-        }
+    $parts = $Line.Split(',')
+    if ($parts.Length -ne 3) { return $null }
+
+    $rawTemp = $parts[0].Trim()
+    $rawPower = $parts[1].Trim()
+    $rawPState = $parts[2].Trim()
+
+    $naPattern = '^\[?(?:N/A|Not Supported)\]?$'
+    $temp = ''
+    if ($rawTemp -match '^\d+(?:\.\d+)?$') { $temp = $rawTemp }
+    elseif ($rawTemp -notmatch $naPattern) { return $null }
+
+    $power = ''
+    if ($rawPower -match '^\d+(?:\.\d+)?$') { $power = $rawPower }
+    elseif ($rawPower -notmatch $naPattern) { return $null }
+
+    $pstate = ''
+    if ($rawPState -match '^P\d+$') { $pstate = $rawPState }
+    elseif ($rawPState -notmatch $naPattern) { return $null }
+
+    if ($temp -eq '' -and $power -eq '' -and $pstate -eq '') { return $null }
+    return [PSCustomObject]@{
+        TempC  = $temp
+        PowerW = $power
+        PState = $pstate
     }
-    return $null
 }
 
 function Convert-TenthsKelvinToCelsius {
     [CmdletBinding()]
     param([double]$TenthsKelvin)
-    if ($TenthsKelvin -le 0) { return '' }
+    if ([double]::IsNaN($TenthsKelvin) -or [double]::IsInfinity($TenthsKelvin)) { return '' }
+    if ($TenthsKelvin -lt 1732 -or $TenthsKelvin -gt 4732) { return '' }
     return [math]::Round(($TenthsKelvin / 10.0) - 273.15, 1)
+}
+
+function Format-TelemetryCsvLine {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Timestamp,
+        $CpuPct = '',
+        $CpuMhz = '',
+        $ThrmC = '',
+        $GpuC = '',
+        $GpuW = '',
+        $GpuPState = '',
+        $NvmeC = '',
+        $FreeRamGb = '',
+        $AcOnline = '',
+        $BattPct = '',
+        $BattMv = ''
+    )
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $vals = @($Timestamp, $CpuPct, $CpuMhz, $ThrmC, $GpuC, $GpuW, $GpuPState, $NvmeC, $FreeRamGb, $AcOnline, $BattPct, $BattMv) | ForEach-Object {
+        if ($null -eq $_ -or $_ -eq '') { '' }
+        elseif ($_ -is [System.IFormattable]) { $_.ToString($null, $inv) }
+        else { [string]$_ }
+    }
+    return ($vals -join ',')
 }
 
 function Rotate-TelemetryLogIfNeeded {
@@ -35,8 +79,11 @@ function Rotate-TelemetryLogIfNeeded {
         [Parameter(Mandatory)][string]$LogPath,
         [Parameter(Mandatory)][long]$MaxBytes
     )
+    if ($MaxBytes -le 0) {
+        throw [System.ArgumentOutOfRangeException]::new('MaxBytes', 'MaxBytes must be greater than 0.')
+    }
     if (-not (Test-Path -LiteralPath $LogPath)) { return $false }
-    if ((Get-Item -LiteralPath $LogPath).Length -le $MaxBytes) { return $false }
+    if ((Get-Item -LiteralPath $LogPath).Length -lt $MaxBytes) { return $false }
 
     $dir = Split-Path -Parent $LogPath
     $base = [System.IO.Path]::GetFileNameWithoutExtension($LogPath)
